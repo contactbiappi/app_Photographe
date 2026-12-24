@@ -1,12 +1,14 @@
-// Le plateau du jeu de l'oie : un chemin qui serpente, ses cases, ses échelles et le pion.
+// Le plateau du jeu de l'oie : un chemin qui serpente, ses cases, ses passages d'échelle et le pion.
 const PAWN_COLOR = '#ffb347';
-const TILE_COLORS = ['#f6d39a', '#a9dcf5', '#b9ebcf', '#d9c8fb', '#f9bcbc'];
+// Une couleur par échelle, commune à son pied et à son sommet.
+const LADDER_COLORS = ['#ff8a3d', '#e36bd0'];
 
 const COLUMNS = 5;
-const STEP_X = 62;
-const STEP_Y = 68;
-const LEFT = 56;
-const TOP = 34;
+const STEP_X = 76;
+const STEP_Y = 64;
+const LEFT = 52;
+const TOP = 30;
+const HALF = 21;
 const RIGHT = LEFT + (COLUMNS - 1) * STEP_X;
 const WIDTH = RIGHT + LEFT;
 const HOP_MS = 170;
@@ -45,29 +47,40 @@ function road(size) {
   return `${d} H ${cellPosition(size).x}`;
 }
 
-function ladder({ from, to }, active) {
-  const a = cellPosition(from);
-  const b = cellPosition(to);
-  const length = Math.hypot(b.x - a.x, b.y - a.y);
-  const angle = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
-  const rungs = [];
-  for (let x = 24; x < length - 16; x += 13) rungs.push(svg('line', { x1: x, y1: -8, x2: x, y2: 8 }));
-  return svg('g', { class: `ladder${active ? ' active' : ''}`, transform: `translate(${a.x} ${a.y}) rotate(${angle})` },
-    rungs,
-    svg('line', { x1: 16, y1: -9, x2: length - 16, y2: -9 }),
-    svg('line', { x1: 16, y1: 9, x2: length - 16, y2: 9 }));
+// Flèches des virages, pour lire le sens du parcours.
+function turns(size) {
+  return Array.from({ length: Math.floor(size / COLUMNS) }, (_, row) => {
+    const forward = row % 2 === 0;
+    const x = forward ? RIGHT + STEP_Y / 2 : LEFT - STEP_Y / 2;
+    return label(x, TOP + row * STEP_Y + STEP_Y / 2, '⌄', 'turn');
+  });
 }
 
-function tile(n, game, ladders) {
+// L'échelle n'est tracée, derrière les cases, que lorsqu'elle est proposée ou en cours de montée.
+function climbLine(game) {
+  if (!game.bridge) return null;
+  const a = cellPosition(game.bridge.from);
+  const b = cellPosition(game.bridge.to);
+  return svg('line', { class: 'climb', x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: ladderColor(game, game.bridge.from) });
+}
+
+const ladderColor = (game, from) => LADDER_COLORS[game.bridges.findIndex((l) => l.from === from) % LADDER_COLORS.length];
+
+function tile(n, game) {
   const { x, y } = cellPosition(n);
   const goal = n === game.size;
-  const special = ladders.some((l) => l.from === n) ? ' foot' : ladders.some((l) => l.to === n) ? ' top' : '';
-  const half = goal || n === 0 ? 22 : 18;
-  const rect = svg('rect', { x: x - half, y: y - half, width: half * 2, height: half * 2, rx: 11 });
-  if (!goal && n) rect.setAttribute('fill', TILE_COLORS[n % TILE_COLORS.length]);
-  return svg('g', { class: `tile${special}${goal ? ' goal' : ''}${n === 0 ? ' start' : ''}` },
+  const foot = game.bridges.find((l) => l.from === n);
+  const ladder = foot || game.bridges.find((l) => l.to === n);
+  // Une échelle déjà proposée reste visible, estompée.
+  const spent = ladder?.offered && game.bridge?.from !== ladder.from;
+  const half = goal || n === 0 ? HALF + 3 : HALF;
+  const classes = ['tile', n < game.pawns[0].pos && 'done', n === 0 && 'start', goal && 'goal', ladder && 'ladder', spent && 'used'];
+  const rect = svg('rect', { x: x - half, y: y - half, width: half * 2, height: half * 2, rx: 12 });
+  if (ladder) rect.style.fill = ladderColor(game, ladder.from);
+  return svg('g', { class: classes.filter(Boolean).join(' ') },
     rect,
-    label(x, y, goal ? '🏆' : n === 0 ? '📷' : String(n), goal || n === 0 ? 'icon' : 'number'));
+    label(x, y, goal ? '🏆' : n === 0 ? '📷' : String(n), goal || n === 0 ? 'icon' : 'number'),
+    foot && label(x, y + HALF + 9, `🪜 vers ${foot.to}`, `hint${spent ? ' used' : ''}`));
 }
 
 // ---------------------------------------------------------------- Pion
@@ -100,18 +113,16 @@ function token(game) {
 export function board(game) {
   const rows = Math.floor(game.size / COLUMNS) + 1;
   const d = road(game.size);
-  const ladders = game.bridges;
   const element = svg('svg', {
     class: 'board',
     viewBox: `0 0 ${WIDTH} ${TOP * 2 + (rows - 1) * STEP_Y}`,
     role: 'img',
     'aria-label': `Plateau, case ${game.pawns[0].pos} sur ${game.size}`,
   },
-  svg('path', { d, class: 'path-edge' }),
-  svg('path', { d, class: 'path-fill' }),
-  svg('path', { d, class: 'path-dots' }),
-  Array.from({ length: game.size + 1 }, (_, n) => tile(n, game, ladders)),
-  ladders.map((l) => ladder(l, game.bridge?.from === l.from)),
+  svg('path', { d, class: 'road' }),
+  turns(game.size),
+  climbLine(game),
+  Array.from({ length: game.size + 1 }, (_, n) => tile(n, game)),
   token(game));
 
   previous.set(game, game.pawns[0].pos);

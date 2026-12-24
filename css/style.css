@@ -86,21 +86,20 @@ input {
 .stage { flex: 1; min-height: 260px; }
 #app:has(.stage) .card { padding: 12px; gap: 10px; }
 .board { display: block; width: 100%; height: 100%; }
-.board path { fill: none; stroke-linecap: round; }
-.path-edge { stroke: #7a5c3e; stroke-width: 50; }
-.path-fill { stroke: #3b2d22; stroke-width: 44; }
-.path-dots { stroke: #a9855c; stroke-width: 3; stroke-dasharray: 1 12; }
-.tile rect { stroke: #fff; stroke-width: 1.5; }
+.road { fill: none; stroke: #5a4634; stroke-width: 10; stroke-linecap: round; }
+.tile rect { fill: #f3e6cc; }
+.tile.done rect { fill: #9c8c72; }
 .tile.start rect { fill: #5fd39a; }
-.tile.goal rect { fill: var(--accent); stroke-width: 3; }
-.tile.foot rect, .tile.top rect { stroke: #ff8a3d; stroke-width: 4; }
+.tile.goal rect { fill: var(--accent); stroke: #fff; stroke-width: 3; }
+.tile.used rect, .hint.used { opacity: .35; }
+.climb { stroke-width: 8; stroke-linecap: round; stroke-dasharray: 2 14; }
 .board text { text-anchor: middle; dominant-baseline: central; font-weight: 800; }
-.board .number { font-size: 14px; fill: #241a12; }
-.board .icon { font-size: 22px; }
-.ladder line { stroke: #ff8a3d; stroke-width: 4; stroke-linecap: round; }
-.ladder.active { filter: drop-shadow(0 0 6px #ffd08a); }
+.board .number { font-size: 18px; fill: #241a12; }
+.board .icon { font-size: 24px; }
+.board .turn { font-size: 26px; fill: var(--soft); }
+.board .hint { font-size: 12px; fill: var(--text); paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
 .token circle { stroke: #12100f; stroke-width: 3; filter: drop-shadow(0 3px 3px rgb(0 0 0 / .6)); }
-.token .initial { font-size: 13px; fill: #14100c; }
+.token .initial { font-size: 15px; fill: #14100c; }
 .counter { color: var(--accent); font-weight: 700; font-variant-numeric: tabular-nums; }
 .record { font-size: .85rem; color: var(--accent) !important; }
 .jokers { font-size: .85rem; display: flex; gap: 10px; flex-wrap: wrap; }

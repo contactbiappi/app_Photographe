@@ -18,6 +18,9 @@ function gainLabel(game) {
   return `Bonne réponse : +${plural(pawn.streakTheme === game.theme ? pawn.streak + 1 : 1, 'case')}`;
 }
 
+// Avant la réponse, ni la solution ni le crédit d'une photo, qui peut la nommer.
+const unsolved = (question) => ({ ...question, answer: null, image: question.image && { url: question.image.url } });
+
 // ---------------------------------------------------------------- Une fonction par phase
 
 const phases = {
@@ -53,8 +56,9 @@ const phases = {
 
   question(game, ui) {
     const pawn = game.pawns[0];
+    const question = unsolved(game.question);
     return [
-      questionCard(game.question, choiceList(game.question, { pick: (choice) => ui.send({ type: 'answer', choice }) })),
+      questionCard(question, choiceList(question, { pick: (choice) => ui.send({ type: 'answer', choice }) })),
       h('p', { className: 'soft center' }, gainLabel(game)),
       h('div', { className: 'row' }, Object.entries(JOKERS).map(([joker, label]) => {
         if (joker === 'shield' && game.bridge) return null;
