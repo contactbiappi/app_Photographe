@@ -1,51 +1,39 @@
 // La notice : une fiche par mode, ouverte depuis l'accueil et depuis chaque partie.
 import { h } from './dom.js';
-import { FILMS, BONUS_CELLS, BOARD_SIZE, BRIDGE_QUESTIONS, PHILIPPE_REWARD } from './engine.js';
-
-const JOKERS = [
-  'Trépied : activé avant de répondre, il conserve la série en cas d’erreur.',
-  'Autre question : remplace la question par une autre du même thème.',
-  'Un de chaque par partie.',
-];
+import { BONUS_CELLS, BOARD_SIZE, BRIDGE_QUESTIONS, STREAK_FOR_BONUS } from './engine.js';
+import { DURATION } from './quiz.js';
 
 const RULES = {
   solo: ['Solo', [
-    ['But', [`Atteindre la case ${BOARD_SIZE} avant la fin de la pellicule (${Object.values(FILMS).reverse().join(', ')} poses). Une question coûte une pose.`]],
+    ['But', [`Atteindre la case ${BOARD_SIZE} en un minimum de questions.`]],
     ['Avancer', [
       'Choisir un thème puis répondre.',
       'Bonnes réponses d’affilée dans le même thème : 1, 2 puis 3 cases.',
       'Erreur ou changement de thème : la série repart de zéro.',
     ]],
-    ['Série de 3', [`Au choix : ${BONUS_CELLS} cases ou un joker déjà utilisé. Le thème se ferme ensuite, sauf s’il est le dernier ouvert.`]],
-    ['Passerelles', [
-      'Proposée dès que le pion atteint ou dépasse son entrée. Une seule proposition par passerelle.',
-      `${BRIDGE_QUESTIONS} bonnes réponses de suite : le pion va à la sortie. Une erreur : il reste en place.`,
-      'Chaque question coûte une pose. La série ne change pas. Le Trépied est sans effet.',
+    [`Série de ${STREAK_FOR_BONUS}`, [`Au choix : ${BONUS_CELLS} cases ou un joker déjà utilisé. Le thème se ferme ensuite, sauf s’il est le dernier ouvert.`]],
+    ['Échelles', [
+      'Proposée dès que le pion atteint ou dépasse son pied. Une seule tentative par échelle.',
+      `${BRIDGE_QUESTIONS} bonnes réponses de suite : le pion monte au sommet. Une erreur : il reste en place.`,
+      'Les questions comptent dans le score. La série ne change pas. Le Trépied est sans effet.',
     ]],
-    ['Jokers', JOKERS],
+    ['Jokers (un de chaque)', [
+      'Trépied : activé avant de répondre, il conserve la série en cas d’erreur.',
+      'Autre question : remplace la question par une autre du même thème.',
+    ]],
   ]],
-  teams: ['Par équipes', [
-    ['But', [`Atteindre la case ${BOARD_SIZE} en premier.`]],
-    ['Un tour', ['Choisir un thème, puis une mise avant de voir la question.']],
-    ['Mise', ['Bonne réponse : avance de 1, 2 ou 3 cases selon la mise.', 'Erreur : recul de la mise moins 1 (0, 1 ou 2 cases).']],
-    ['Série de 3', [`3 bonnes réponses d’affilée de l’équipe dans un même thème : ${BONUS_CELLS} cases ou un joker déjà utilisé. Le thème se ferme pour elle, sauf s’il est le dernier ouvert.`]],
-    ['Jokers', [...JOKERS.slice(0, 2), 'Un de chaque par équipe. Le Trépied n’empêche pas de reculer.']],
-  ]],
-  mind: ['Dans la tête de Philippe', [
-    ['But', [`Atteindre la case ${BOARD_SIZE} en premier.`]],
-    ['Un tour', [
-      'Une équipe choisit le thème, chacune à son tour.',
-      'Philippe répond en secret.',
-      'Chaque équipe parie sur la réponse qu’il a choisie, avec une mise de 1 à 3.',
+  quiz: ['Quiz', [
+    ['Déroulé', [
+      'Le maître du jeu crée la partie, invite par QR code et lance chaque question.',
+      `Chacun choisit une réponse puis la valide, en ${DURATION / 1000} secondes.`,
+      'La réponse s’affiche quand tous ont validé ou à la fin du temps.',
     ]],
-    ['Points', [
-      'Pari juste : avance de la mise. Pari faux : recul de la mise moins 1.',
-      `Philippe avance de ${PHILIPPE_REWARD} cases quand sa réponse est bonne.`,
-    ]],
+    ['Points', ['1 point par bonne réponse. Une réponse non validée ne compte pas.']],
+    ['Fin', ['Le maître du jeu touche « Terminer » quand il le souhaite.']],
   ]],
 };
 
-// Sans mode, la notice présente les trois.
+// Sans mode, la notice présente les deux.
 export function openRules(mode) {
   const sheet = ([title, sections], open) => h('details', { open },
     h('summary', {}, title),

@@ -39,21 +39,15 @@ export async function qrDataUrl(text) {
 
 export async function openRoom(code, { onMessage, onLeave, onStatus }) {
   await loadScript(PEER_SCRIPT);
-  const links = new Set();
   const peer = new window.Peer(PREFIX + code);
   peer.on('connection', (link) => {
-    link.on('open', () => links.add(link));
     link.on('data', (message) => onMessage(link, message));
-    link.on('close', () => {
-      links.delete(link);
-      onLeave(link);
-    });
+    link.on('close', () => onLeave(link));
   });
   peer.on('open', () => onStatus('ready'));
   peer.on('disconnected', () => !peer.destroyed && peer.reconnect());
   peer.on('error', (error) => onStatus(error.type));
   return {
-    links,
     close: () => peer.destroy(),
   };
 }

@@ -1,14 +1,21 @@
-// Navigation entre les écrans, partie de l'hôte et connexion des téléphones.
+// Navigation entre les écrans, parties en cours et liaison entre les téléphones.
 import { h } from './dom.js';
-import * as Engine from './engine.js';
+import * as Solo from './engine.js';
+import * as Quiz from './quiz.js';
 import { questions, themes, unlock, unlockStored } from './database.js';
-import { gameView, pawnDot, helpButton } from './game-view.js';
+import { gameView } from './game-view.js';
+import { quizView, tick } from './quiz-view.js';
+import { helpButton } from './ui.js';
 import { newCode, openRoom, joinRoom, qrDataUrl } from './net.js';
 
 const root = document.getElementById('app');
-const SAVE_KEY = 'qpp.save';
-const PHILIPPE = 'Philippe';
+const SOLO_KEY = 'qpp.solo';
+const QUIZ_KEY = 'qpp.quiz';
+const BEST_KEY = 'qpp.best';
+const NAME_KEY = 'qpp.name';
 const NAME_LENGTH = 16;
+const RETRIES = 10;
+const RETRY_DELAY = 3000;
 
 const read = (key) => {
   try {
@@ -21,81 +28,89 @@ const write = (key, value) => localStorage.setItem(key, JSON.stringify(value));
 
 let screen = 'home';
 let cards = 'loading'; // état des cartes : loading, locked, wrong, network ou ok
-let setup = null;
-let host = null; // { mode, film, phones, teams, code, game, players, room, status, qr }
-let client = null; // { code, pid, name, pawn, lobby, view, link, lost }
-
-// État propre à l'écran : pari en cours, rideau levé, rôles repris sur cet appareil (pour toute la partie).
-let bet = { choice: null, stake: 1 };
-let forced = new Set();
-let uncovered = null;
-
-function resetTurnState() {
-  bet = { choice: null, stake: 1 };
-  uncovered = null;
-}
+let solo = null;
+let host = null; // maître du jeu : { code, quiz, me, seats: Map(pid -> { id, link }), room, status, url, qr, timer }
+let client = null; // invité : { code, pid, name, joined, view, you, link, lost, retries }
+let wakeLock = null;
+let pick = null; // choix sélectionné, pas encore validé
+let timeEnd = 0; // fin du compte à rebours sur cet appareil
 
 function render() {
   const active = document.activeElement;
-  // Une liste ouverte ne se redessine pas : la mise à jour attend qu'elle soit quittée.
-  if (active?.tagName === 'SELECT' && root.contains(active)) return active.addEventListener('blur', render, { once: true });
-  const typing = active?.tagName === 'INPUT' && { label: active.ariaLabel, caret: active.selectionStart };
-  const screens = { home, setup: setupScreen, lobby, game: hostGame, client: clientScreen };
+  const typing = active?.tagName === 'INPUT' && { label: active.ariaLabel, value: active.value, caret: active.selectionStart };
+  const screens = { home, name: nameScreen, solo: soloScreen, host: hostScreen, client: clientScreen };
   root.replaceChildren(...[screens[screen]()].flat(Infinity).filter(Boolean));
   if (typing) {
     const input = [...root.querySelectorAll('input')].find((i) => i.ariaLabel === typing.label);
+    if (input) input.value = typing.value;
     input?.focus();
     input?.setSelectionRange(typing.caret, typing.caret);
   }
+  tick(timeEnd);
 }
 
-const backBar = (mode) => h('header', { className: 'bar' },
+setInterval(() => tick(timeEnd), 200);
+
+const backBar = () => h('header', { className: 'bar' },
   h('button', { className: 'quiet', onclick: goHome }, '‹ Accueil'),
-  helpButton(mode));
+  helpButton('quiz'));
+
+const message = (...children) => [backBar(), h('section', { className: 'card center' }, ...children)];
 
 function goHome() {
-  if (host?.phones && host.game && host.game.phase !== 'over' && !confirm('Quitter ? Les téléphones seront déconnectés.')) return;
-  host?.room?.close();
-  client?.link?.close();
+  const others = host && host.quiz.players.length > 1 && host.quiz.phase !== 'over';
+  if (others && !confirm('Quitter ? Les joueurs seront déconnectés.')) return;
+  const closing = host;
   host = null;
+  clearTimeout(closing?.timer);
+  closing?.room?.close();
+  client?.link?.close();
+  wakeLock?.release();
+  wakeLock = null;
   client = null;
-  forced = new Set();
-  resetTurnState();
+  solo = null;
+  pick = null;
   history.replaceState(null, '', location.pathname);
   screen = 'home';
   render();
-  if (cards !== 'ok') unlockStored().then((state) => {
+  if (cards !== 'ok') loadCards();
+}
+
+function loadCards() {
+  unlockStored().then((state) => {
     cards = state;
     if (screen === 'home') render();
   });
 }
 
-// ---------------------------------------------------------------- Accueil et réglages
+// Partie de quiz sauvegardée qui vaut d'être reprise : commencée, ou déjà rejointe par des joueurs.
+function pendingQuiz() {
+  const saved = read(QUIZ_KEY);
+  const phase = saved?.quiz.phase;
+  return ['question', 'reveal'].includes(phase) || (phase === 'lobby' && saved.seats.length) ? saved : null;
+}
 
-const MODES = {
-  solo: ['Solo', 'Atteindre l’arrivée avant la fin de la pellicule'],
-  teams: ['Par équipes', 'Choisir sa mise et foncer'],
-  mind: ['Dans la tête de Philippe', 'Parier sur sa réponse'],
-};
+// ---------------------------------------------------------------- Accueil
 
 function home() {
-  const saved = read(SAVE_KEY);
+  const savedSolo = read(SOLO_KEY);
+  const best = read(BEST_KEY);
+  const open = cards === 'ok';
   const codeInput = h('input', { placeholder: 'CODE', maxLength: 5, ariaLabel: 'Code de la partie', autocomplete: 'off' });
   return [
     h('div', { className: 'hero' },
       h('div', { className: 'bar' }, h('div', { className: 'lens' }), helpButton()),
       h('h1', {}, 'La Pellicule')),
-    cards !== 'ok' && cards !== 'loading' && unlockForm(),
-    cards === 'ok' && saved?.game && saved.game.phase !== 'over' && h('button', { className: 'primary', onclick: resume }, 'Reprendre la partie'),
-    cards === 'ok' && Object.entries(MODES).map(([mode, [title, text]]) =>
-      h('button', {
-        className: 'mode',
-        onclick: () => {
-          setup = { mode, film: 'normal', phones: false, teams: ['Flashs', 'Zooms'] };
-          screen = 'setup';
-          render();
-        },
-      }, h('strong', {}, title), h('span', {}, text))),
+    !open && cards !== 'loading' && unlockForm(),
+    open && savedSolo && savedSolo.phase !== 'over' && h('button', { className: 'primary', onclick: () => openSolo(savedSolo) }, 'Reprendre le solo'),
+    open && pendingQuiz() && h('button', { className: 'primary', onclick: resumeQuiz }, 'Reprendre le quiz'),
+    open && h('button', { className: 'mode', onclick: newSolo },
+      h('strong', {}, 'Solo'),
+      h('span', {}, 'Le jeu de l’oie, en un minimum de questions'),
+      best && h('span', { className: 'record' }, `Record : ${best} questions`)),
+    open && h('button', { className: 'mode', onclick: () => ((screen = 'name'), render()) },
+      h('strong', {}, 'Quiz'),
+      h('span', {}, 'Les mêmes questions pour tous, seul ou à plusieurs')),
     h('form', {
       className: 'row join',
       onsubmit: (event) => {
@@ -120,75 +135,125 @@ function unlockForm() {
   }, input, error && h('p', { className: 'error' }, error), h('button', { className: 'primary' }, 'Déverrouiller'));
 }
 
-function segmented(options, current, onPick) {
-  return h('div', { className: 'row' }, options.map(([value, label]) =>
-    h('button', { className: value === current ? 'selected' : '', onclick: () => onPick(value) }, label)));
+function nameForm(value, action, onName) {
+  const input = h('input', { value, placeholder: 'Ton prénom', maxLength: NAME_LENGTH, ariaLabel: 'Ton prénom' });
+  return h('form', {
+    className: 'card',
+    onsubmit: (event) => {
+      event.preventDefault();
+      const name = input.value.trim();
+      if (!name) return input.focus();
+      write(NAME_KEY, name);
+      onName(name);
+    },
+  }, input, h('button', { className: 'primary' }, action));
 }
 
-function setupScreen() {
-  const set = (patch) => {
-    Object.assign(setup, patch);
-    render();
-  };
-  const [title] = MODES[setup.mode];
-  const solo = setup.mode === 'solo';
-  return [
-    backBar(setup.mode),
-    h('h2', {}, title),
-    solo && h('section', { className: 'card' },
-      h('h2', {}, 'Pellicule'),
-      segmented(Object.entries(Engine.FILMS).map(([key, poses]) => [key, `${poses} poses`]), setup.film, (film) => set({ film }))),
-    !solo && h('section', { className: 'card' },
-      h('h2', {}, 'Équipes'),
-      setup.teams.map((name, i) => h('div', { className: 'player' },
-        h('input', { value: name, maxLength: NAME_LENGTH, ariaLabel: `Équipe ${i + 1}`, oninput: (e) => (setup.teams[i] = e.target.value) }),
-        setup.teams.length > (setup.mode === 'mind' ? 1 : 2) &&
-          h('button', { className: 'quiet', ariaLabel: 'Retirer', onclick: () => set({ teams: setup.teams.filter((_, j) => j !== i) }) }, '✕'))),
-      setup.teams.length < 4 && h('button', { className: 'quiet', onclick: () => set({ teams: [...setup.teams, `Équipe ${setup.teams.length + 1}`] }) }, '+ Équipe')),
-    !solo && h('section', { className: 'card' },
-      h('h2', {}, 'Appareils'),
-      segmented([[false, 'Un seul'], [true, 'Chacun son téléphone']], setup.phones, (phones) => set({ phones }))),
-    h('button', { className: 'primary', onclick: createHost }, setup.phones ? 'Inviter' : 'Jouer'),
-  ];
-}
+// ---------------------------------------------------------------- Solo
 
-// ---------------------------------------------------------------- Hôte
-
-function pawnNames({ mode, teams }) {
-  if (mode === 'solo') return [PHILIPPE];
-  const names = teams.map((name, i) => name.trim() || `Équipe ${i + 1}`);
-  return mode === 'mind' ? [PHILIPPE, ...names] : names;
-}
-
-function createHost() {
-  const saved = read(SAVE_KEY);
-  if (saved?.game && saved.game.phase !== 'over' && !confirm('Abandonner la partie en cours ?')) return;
-  host = { ...structuredClone(setup), names: pawnNames(setup), code: null, game: null, players: new Map() };
-  if (host.phones) {
-    host.code = newCode();
-    screen = 'lobby';
-    render();
-    connectHost();
-  } else {
-    startGame();
-  }
-}
-
-function resume() {
-  const saved = read(SAVE_KEY);
-  host = { ...saved, players: new Map(saved.players.map(([pid, p]) => [pid, { ...p, link: null }])) };
-  resetTurnState();
-  screen = 'game';
+function openSolo(game) {
+  solo = game;
+  screen = 'solo';
   render();
-  if (host.phones) connectHost();
 }
 
-function startGame() {
-  host.game = Engine.createGame({ mode: host.mode, film: host.film, names: host.names, themes });
-  forced = new Set();
-  resetTurnState();
-  screen = 'game';
+function newSolo() {
+  const saved = read(SOLO_KEY);
+  if (saved && saved.phase !== 'over' && saved.asked && !confirm('Abandonner la partie en cours ?')) return;
+  const game = Solo.createGame({ themes });
+  write(SOLO_KEY, game);
+  openSolo(game);
+}
+
+function playSolo(action) {
+  const { phase } = solo;
+  const done = {
+    theme: () => Solo.chooseTheme(solo, action.theme, questions),
+    joker: () => Solo.playJoker(solo, action.joker, questions),
+    answer: () => Solo.answer(solo, action.choice),
+    bonus: () => Solo.chooseBonus(solo, action.kind),
+    bridge: () => Solo.chooseBridge(solo, action.take),
+    next: () => Solo.nextTurn(solo),
+  }[action.type]();
+  if (!done) return;
+  if (phase !== 'over' && solo.phase === 'over') {
+    solo.best = read(BEST_KEY); // record avant cette partie
+    write(BEST_KEY, Math.min(solo.best || Infinity, solo.asked));
+  }
+  write(SOLO_KEY, solo);
+  render();
+  if (action.type === 'next' || action.type === 'theme') window.scrollTo({ top: 0 });
+}
+
+const soloScreen = () => gameView(solo, { send: playSolo, quit: goHome, replay: newSolo });
+
+// ---------------------------------------------------------------- Quiz : maître du jeu
+
+function nameScreen() {
+  return [backBar(), h('h2', {}, 'Quiz'), nameForm(read(NAME_KEY) || '', 'Créer la partie', createQuiz)];
+}
+
+function createQuiz(name) {
+  if (pendingQuiz() && !confirm('Abandonner le quiz en cours ?')) return;
+  const quiz = Quiz.createQuiz();
+  const me = Quiz.addPlayer(quiz, name).id;
+  host = { code: newCode(), quiz, me, seats: new Map() };
+  openHost();
+}
+
+function resumeQuiz() {
+  const saved = read(QUIZ_KEY);
+  host = { ...saved, seats: new Map(saved.seats.map(([pid, id]) => [pid, { id, link: null }])) };
+  openHost();
+}
+
+function openHost() {
+  pick = null;
+  screen = 'host';
+  scheduleEnd();
+  render();
+  connectHost();
+  keepAwake();
+}
+
+// L'écran du maître du jeu porte la partie : il reste allumé quand le navigateur le permet.
+async function keepAwake() {
+  wakeLock = await navigator.wakeLock?.request('screen').catch(() => null);
+}
+
+const onlineIds = () => new Set([host.me, ...[...host.seats.values()].filter((s) => s.link).map((s) => s.id)]);
+
+// Coupe la question au bout du temps.
+function scheduleEnd() {
+  clearTimeout(host.timer);
+  if (host.quiz.phase !== 'question') return;
+  timeEnd = host.quiz.deadline;
+  const current = host;
+  current.timer = setTimeout(() => {
+    if (host === current && Quiz.reveal(current.quiz)) sync();
+  }, Math.max(0, current.quiz.deadline - Date.now()));
+}
+
+function sync() {
+  // La question se termine dès que tous les joueurs présents ont validé.
+  if (host.quiz.phase === 'question' && Quiz.allAnswered(host.quiz, onlineIds())) Quiz.reveal(host.quiz);
+  if (host.quiz.phase !== 'question') clearTimeout(host.timer);
+  const { code, quiz, me, seats } = host;
+  write(QUIZ_KEY, { code, quiz, me, seats: [...seats].map(([pid, seat]) => [pid, seat.id]) });
+  const view = Quiz.publicView(quiz, onlineIds());
+  for (const seat of seats.values()) seat.link?.send({ type: 'state', view, you: seat.id });
+  render();
+}
+
+function advance(step) {
+  if (step === 'next' && Quiz.nextQuestion(host.quiz, questions)) {
+    pick = null;
+    scheduleEnd();
+  }
+  if (step === 'finish') Quiz.finish(host.quiz);
+  if (step === 'restart') Quiz.restart(host.quiz);
   sync();
+  window.scrollTo({ top: 0 });
 }
 
 async function connectHost() {
@@ -196,18 +261,19 @@ async function connectHost() {
   current.status = 'loading';
   try {
     const room = await openRoom(current.code, {
-      onMessage: (link, message) => host === current && onPlayerMessage(link, message),
+      onMessage: (link, data) => host === current && onPlayerMessage(link, data),
       onLeave: (link) => {
         if (host !== current) return;
-        for (const player of current.players.values()) if (player.link === link) player.link = null;
+        for (const seat of current.seats.values()) if (seat.link === link) seat.link = null;
         sync();
       },
       onStatus: (status) => {
-        if (host !== current) return;
         // « peer-unavailable » ne concerne qu'un téléphone : le salon reste ouvert.
-        if (status === 'peer-unavailable') return;
+        if (host !== current || status === 'peer-unavailable') return;
         current.status = status;
         render();
+        // Après un rechargement, le serveur retient l'ancien code quelques secondes.
+        if (status === 'unavailable-id') setTimeout(() => host === current && retryHost(), RETRY_DELAY);
       },
     });
     if (host !== current) return room.close();
@@ -227,171 +293,81 @@ function retryHost() {
   render();
 }
 
-function lobbyMessage(player) {
-  return {
-    type: 'state',
-    lobby: {
-      mode: host.mode,
-      teams: host.names,
-      players: [...host.players.values()].map(({ name, pawn }) => ({ name, pawn })),
-    },
-    view: host.game && Engine.publicView(host.game),
-    pawn: player?.pawn ?? null,
-  };
-}
-
-function sync() {
-  if (host.game) {
-    const { mode, film, phones, teams, names, code, game, players } = host;
-    write(SAVE_KEY, {
-      mode, film, phones, teams, names, code, game,
-      players: [...players].map(([pid, { name, pawn }]) => [pid, { name, pawn }]),
-    });
-  }
-  for (const link of host.room?.links || []) {
-    const player = [...host.players.values()].find((p) => p.link === link);
-    link.send(lobbyMessage(player));
-  }
-  render();
-}
-
-function onPlayerMessage(link, message) {
-  if (message?.type === 'hello') {
-    const { pid, name, pawn } = message;
-    if (typeof pid !== 'string') return;
-    const clean = String(name || '').trim().slice(0, NAME_LENGTH);
-    if (!clean) return link.send(lobbyMessage(null));
-    const known = host.players.get(pid);
-    const valid = Number.isInteger(pawn) && pawn >= 0 && pawn < host.names.length;
-    // L'équipe attribuée par l'hôte l'emporte sur celle que le téléphone avait retenue.
-    // La place de Philippe ne se partage pas : sa réponse doit rester secrète.
-    const taken = host.mode === 'mind' && pawn === 0 && hasPhone(0);
-    host.players.set(pid, { name: clean, pawn: known?.pawn ?? (valid && !taken ? pawn : null), link });
+function onPlayerMessage(link, data) {
+  if (typeof data?.pid === 'string' && data.type === 'hello') {
+    const name = String(data.name || '').trim().slice(0, NAME_LENGTH);
+    if (!name) return;
+    let seat = host.seats.get(data.pid);
+    if (!seat) {
+      seat = { id: Quiz.addPlayer(host.quiz, name).id };
+      host.seats.set(data.pid, seat);
+    }
+    seat.link = link;
+    host.quiz.players[seat.id].name = name;
     sync();
-  } else if (message?.type === 'action' && host.game) {
-    const player = [...host.players.values()].find((p) => p.link === link);
-    const current = message.stamp === Engine.stamp(host.game);
-    if (player && current && allowed(player.pawn, message.action)) apply(message.action, false);
+  } else if (data?.type === 'answer') {
+    const seat = [...host.seats.values()].find((s) => s.link === link);
+    // Une réponse partie trop tard ne compte pas pour la question suivante.
+    if (seat && data.number === host.quiz.number && Quiz.submit(host.quiz, seat.id, data.choice)) sync();
   }
 }
 
-function allowed(pawn, action) {
-  if (pawn === null) return false;
-  switch (action?.type) {
-    case 'secret': return pawn === 0;
-    case 'guess': return action.pawn === pawn;
-    case 'next': return true;
-    default: return pawn === host.game.turn;
-  }
-}
-
-function apply(action, local = true) {
-  const { game } = host;
-  const { phase } = game;
-  const done = {
-    theme: () => Engine.chooseTheme(game, action.theme, questions),
-    stake: () => Engine.chooseStake(game, action.stake, questions),
-    joker: () => ['shield', 'swap'].includes(action.joker) && Engine.playJoker(game, action.joker, questions),
-    answer: () => Engine.answer(game, action.choice),
-    bonus: () => Engine.chooseBonus(game, action.kind),
-    bridge: () => Engine.chooseBridge(game, action.take === true),
-    secret: () => Engine.setSecret(game, action.choice),
-    guess: () => Engine.setGuess(game, action.pawn, action.choice, action.stake),
-    next: () => Engine.nextTurn(game),
-  }[action.type]?.();
-  if (!done) return;
-  if (local || game.phase !== phase || action.pawn === uncovered) resetTurnState();
-  sync();
-  if (action.type === 'next' || action.type === 'theme') window.scrollTo({ top: 0, behavior: 'smooth' });
-}
-
-const hasPhone = (pawnId) => [...host.players.values()].some((p) => p.pawn === pawnId && p.link);
-
-function playerList() {
-  return [...host.players.values()].map((player) => h('div', { className: 'player' },
-    h('span', {}, player.name),
-    h('select', {
-      ariaLabel: `Équipe de ${player.name}`,
-      onchange: (event) => {
-        player.pawn = event.target.value === '' ? null : Number(event.target.value);
-        event.target.blur();
-        sync();
-      },
-    },
-    h('option', { value: '', selected: player.pawn === null }, 'Sans équipe'),
-    host.names.map((name, i) => h('option', { value: String(i), selected: player.pawn === i }, name)))));
-}
-
-function hostGame() {
-  const view = Engine.publicView(host.game);
-  const ui = {
-    controls: (pawnId) => !host.phones || forced.has(pawnId) || !hasPhone(pawnId),
-    force: (pawnId) => () => {
-      forced.add(pawnId);
-      render();
-    },
-    takeOver: (pawnId) => h('button', { className: 'quiet', onclick: ui.force(pawnId) },
-      `${view.pawns[pawnId].name} joue sur téléphone · jouer ici`),
-    // Sur un écran partagé, les choix secrets se font derrière un rideau.
-    cover: (pawn, content) => (uncovered === pawn.id ? content() : h('section', { className: 'card center' },
-      pawnDot(pawn),
-      h('h2', {}, `Au tour de ${pawn.name}`),
-      h('button', {
-        className: 'primary',
-        onclick: () => {
-          uncovered = pawn.id;
-          render();
-        },
-      }, 'Voir'))),
-    send: apply,
-    bet,
-    setBet: (patch) => {
-      Object.assign(bet, patch);
-      render();
-    },
-    quit: goHome,
-    replay: startGame,
-  };
-  const roomError = host.phones && host.status && !['ready', 'loading'].includes(host.status);
-  return [
-    gameView(view, ui),
-    roomError && h('button', { className: 'quiet error', onclick: retryHost }, 'Téléphones déconnectés · réessayer'),
-    host.phones && h('details', {
-      className: 'card',
-      open: host.showPlayers,
-      ontoggle: (event) => (host.showPlayers = event.target.open),
-    }, h('summary', {}, `Joueurs · code ${host.code}`), playerList()),
-  ];
-}
-
-function lobby() {
-  const players = playerList();
-  const failed = !['ready', 'loading'].includes(host.status);
+function invitation() {
   const ready = host.status === 'ready' && host.qr;
+  const failed = !['ready', 'loading'].includes(host.status);
   return [
-    backBar(host.mode),
-    h('section', { className: 'card center' },
-      ready && h('img', { className: 'qr', src: host.qr, alt: 'QR code pour rejoindre la partie' }),
-      h('div', { className: 'code' }, host.code),
-      ready && h('button', {
-        onclick: async (event) => {
-          const button = event.currentTarget;
-          await navigator.clipboard.writeText(host.url);
-          button.textContent = 'Lien copié';
-        },
-      }, 'Copier le lien'),
-      host.status === 'loading' && h('p', { className: 'soft' }, 'Ouverture…'),
-      failed && h('p', { className: 'error' }, 'Connexion impossible'),
-      failed && h('button', { onclick: retryHost }, 'Réessayer')),
-    h('section', { className: 'card' },
-      h('h2', {}, 'Joueurs'),
-      !players.length && h('p', { className: 'soft' }, 'En attente…'),
-      players),
-    h('button', { className: 'primary', onclick: startGame }, 'Commencer'),
+    ready && h('img', { className: 'qr', src: host.qr, alt: 'QR code pour rejoindre la partie' }),
+    h('div', { className: 'code' }, host.code),
+    ready && h('button', {
+      onclick: async (event) => {
+        const button = event.currentTarget;
+        await navigator.clipboard.writeText(host.url);
+        button.textContent = 'Lien copié';
+      },
+    }, 'Copier le lien'),
+    host.status === 'loading' && h('p', { className: 'soft' }, 'Ouverture…'),
+    failed && h('p', { className: 'error' }, 'Invitation impossible : connexion indisponible'),
+    failed && h('button', { onclick: retryHost }, 'Réessayer'),
   ];
 }
 
-// ---------------------------------------------------------------- Téléphone
+const playerChips = (view) => h('div', { className: 'scores' }, view.players.map((p) =>
+  h('span', { className: `score${p.online ? '' : ' offline'}` }, p.name)));
+
+function hostScreen() {
+  const view = Quiz.publicView(host.quiz, onlineIds());
+  if (view.phase === 'lobby') {
+    return [
+      backBar(),
+      h('section', { className: 'card center' }, invitation()),
+      h('section', { className: 'card' }, h('h2', {}, `Joueurs (${view.players.length})`), playerChips(view)),
+      h('button', { className: 'primary', onclick: () => advance('next') }, 'Commencer'),
+    ];
+  }
+  return [
+    quizView(view, {
+      me: host.me,
+      pick,
+      setPick: (choice) => {
+        pick = choice;
+        render();
+      },
+      validate: () => Quiz.submit(host.quiz, host.me, pick) && sync(),
+      next: () => advance('next'),
+      finish: () => advance('finish'),
+      replay: () => advance('restart'),
+      quit: goHome,
+    }),
+    !['ready', 'loading'].includes(host.status) && h('button', { className: 'quiet error', onclick: retryHost }, 'Téléphones déconnectés · réessayer'),
+    h('details', {
+      className: 'card center',
+      open: host.showInvite,
+      ontoggle: (event) => (host.showInvite = event.target.open),
+    }, h('summary', {}, `Inviter · code ${host.code}`), invitation()),
+  ];
+}
+
+// ---------------------------------------------------------------- Quiz : invité
 
 function playerId() {
   let pid = read('qpp.pid');
@@ -403,97 +379,97 @@ function playerId() {
 }
 
 function startClient(code) {
-  client?.link?.close();
-  const name = read('qpp.name') || '';
+  const name = read(NAME_KEY) || '';
   // Un joueur déjà connu retrouve sa place avec son prénom.
-  client = { code, pid: playerId(), name, joined: Boolean(name), pawn: null, lobby: null, view: null, lost: false };
+  client = { code, pid: playerId(), name, joined: Boolean(name), view: null, you: null, lost: false, retries: 0 };
   history.replaceState(null, '', `${location.pathname}?room=${code}`);
   screen = 'client';
   render();
   connectClient();
 }
 
-const hello = () => client.link?.send({ type: 'hello', pid: client.pid, name: client.joined ? client.name : '', pawn: client.pawn });
+const hello = () => client.joined && client.link?.send({ type: 'hello', pid: client.pid, name: client.name });
+
+// La liaison tombe quand le téléphone du maître du jeu se verrouille ou recharge : plusieurs essais suivent.
+function onClientLost(current) {
+  if (client !== current) return;
+  current.lost = true;
+  render();
+  if (current.joined && current.retries < RETRIES) {
+    current.retries += 1;
+    setTimeout(() => client === current && current.lost && connectClient(), RETRY_DELAY);
+  }
+}
 
 async function connectClient() {
   const current = client;
-  current.lost = false;
+  current.link?.close();
+  current.link = null;
   try {
     const link = await joinRoom(current.code, {
-      onOpen: () => client === current && hello(),
-      onMessage: (message) => {
-        if (client !== current || message?.type !== 'state') return;
-        if (message.view?.phase !== current.view?.phase) resetTurnState();
-        const shown = (lobby, pawn) => JSON.stringify([lobby.teams, lobby.players.some((p) => p.pawn === 0), pawn]);
-        const same = current.lobby && message.pawn === null && shown(current.lobby, current.pawn) === shown(message.lobby, null);
-        current.lobby = message.lobby;
-        current.view = message.view;
-        current.pawn = message.pawn;
-        if (!same) render();
-      },
-      onLost: () => {
+      onOpen: () => {
         if (client !== current) return;
-        current.lost = true;
+        current.lost = false;
+        current.retries = 0;
+        hello();
         render();
       },
+      onMessage: (data) => {
+        if (client !== current || data?.type !== 'state') return;
+        if (data.view.number !== current.view?.number) {
+          pick = null;
+          window.scrollTo({ top: 0 });
+        }
+        current.view = data.view;
+        current.you = data.you;
+        if (data.view.phase === 'question') timeEnd = Date.now() + data.view.remaining;
+        render();
+      },
+      onLost: () => onClientLost(current),
     });
     if (client !== current) return link.close();
     current.link = link;
   } catch {
-    current.lost = true;
-    render();
+    onClientLost(current);
   }
 }
 
-function clientScreen() {
-  const { lobby: state, view, pawn, lost } = client;
-  if (lost) {
-    return [backBar(), h('section', { className: 'card center' },
-      h('h2', {}, 'Partie introuvable ou déconnectée'),
-      h('button', {
-        className: 'primary',
-        onclick: () => {
-          connectClient();
-          render();
-        },
-      }, 'Reconnecter'))];
-  }
-  if (!state) return [backBar(), h('section', { className: 'card center' }, h('h2', {}, 'Connexion…'))];
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  // Le navigateur relâche le verrou d'écran dès que la page est masquée.
+  if (host) keepAwake();
+  if (client?.lost) connectClient();
+});
 
-  if (pawn === null) {
-    const input = h('input', { value: client.name, placeholder: 'Ton prénom', maxLength: NAME_LENGTH, ariaLabel: 'Ton prénom', oninput: (e) => (client.name = e.target.value) });
-    return [backBar(state.mode), h('section', { className: 'card' },
-      input,
-      h('h2', {}, 'Ton équipe'),
-      state.teams.map((name, i) => h('button', {
-        disabled: i === 0 && state.mode === 'mind' && state.players.some((p) => p.pawn === 0),
-        onclick: () => {
-          if (!client.name.trim()) return input.focus();
-          write('qpp.name', client.name.trim());
-          client.joined = true;
-          client.pawn = i;
-          hello();
-        },
-      }, name)))];
+function clientScreen() {
+  const { view, you } = client;
+  if (client.lost) {
+    return message(h('h2', {}, 'Partie introuvable ou déconnectée'), h('button', {
+      className: 'primary',
+      onclick: () => {
+        connectClient();
+        render();
+      },
+    }, 'Reconnecter'));
   }
-  if (!view) {
-    return [backBar(state.mode), h('section', { className: 'card center' },
-      h('h2', {}, state.teams[pawn]),
-      h('p', { className: 'soft' }, state.players.filter((p) => p.pawn === pawn).map((p) => p.name).join(', ')),
-      h('p', {}, 'La partie va commencer'))];
+  if (!client.joined) {
+    return [backBar(), nameForm(client.name, 'Rejoindre', (name) => {
+      Object.assign(client, { name, joined: true });
+      hello();
+      render();
+    })];
   }
-  return gameView(view, {
-    controls: (id) => id === pawn,
-    force: () => null,
-    takeOver: (id) => h('p', { className: 'soft center' }, `Au tour de ${view.pawns[id].name}`),
-    cover: (_, content) => content(),
-    send: (action) => client.link?.send({ type: 'action', action, stamp: Engine.stamp(view) }),
-    bet,
-    setBet: (patch) => {
-      Object.assign(bet, patch);
+  if (!view) return message(h('h2', {}, 'Connexion…'));
+  if (view.phase === 'lobby') return message(h('h2', {}, 'La partie va commencer'), playerChips(view));
+  return quizView(view, {
+    me: you,
+    pick,
+    setPick: (choice) => {
+      pick = choice;
       render();
     },
-    identity: `${client.name} · ${view.pawns[pawn].name}`,
+    validate: () => client.link?.send({ type: 'answer', number: view.number, choice: pick }),
+    quit: goHome,
   });
 }
 
@@ -504,9 +480,6 @@ if (room) {
   startClient(room.toUpperCase().slice(0, 5));
 } else {
   render();
-  // Les téléphones invités n'ont pas besoin des cartes : seul l'appareil qui héberge les déchiffre.
-  unlockStored().then((state) => {
-    cards = state;
-    if (screen === 'home') render();
-  });
+  // Les invités n'ont pas besoin des cartes : seul l'appareil du maître du jeu les déchiffre.
+  loadCards();
 }

@@ -4,11 +4,10 @@ Jeu de questions photo à trois choix, à jouer dans le navigateur.
 
 ## Modes
 
-- **Solo** : Philippe doit atteindre la case 30 avec une pellicule de 36, 24 ou 15 poses. Les bonnes réponses d'affilée dans un même thème valent 1, 2 puis 3 cases. La troisième donne un bonus et ferme le thème. Deux passerelles (2 → 14 et 16 → 27) se franchissent avec 2 bonnes réponses de suite.
-- **Par équipes** : chaque équipe choisit son thème puis sa mise de 1 à 3 cases. Une erreur fait reculer de la mise moins 1.
-- **Dans la tête de Philippe** : Philippe répond en secret et les équipes parient sur sa réponse. Il avance de 2 cases quand il a juste.
+- **Solo** : Philippe doit atteindre la case 30 en un minimum de questions. Les bonnes réponses d'affilée dans un même thème valent 1, 2 puis 3 cases. La troisième donne un bonus et ferme le thème. Deux échelles (2 → 22 et 11 → 29) se montent avec 3 bonnes réponses de suite.
+- **Quiz** : les mêmes questions pour tous, chacun sur son téléphone, 30 secondes pour valider, 1 point par bonne réponse. Seul ou à plusieurs.
 
-Jokers (un de chaque par partie) : Trépied (l'erreur ne casse pas la série) et Autre question. En équipes, le Trépied ne protège pas du recul.
+Jokers du solo (un de chaque) : Trépied (l'erreur ne casse pas la série) et Autre question.
 
 ## Les cartes
 

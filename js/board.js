@@ -1,19 +1,22 @@
-// Le plateau : une bande de pellicule qui serpente, avec ses cases, ses passerelles et les pions.
-export const PAWN_COLORS = ['#ffb347', '#5cc8ff', '#ff7ab6', '#5fd39a', '#b78cff'];
+// Le plateau du jeu de l'oie : un chemin qui serpente, ses cases, ses échelles et le pion.
+const PAWN_COLOR = '#ffb347';
+const TILE_COLORS = ['#f6d39a', '#a9dcf5', '#b9ebcf', '#d9c8fb', '#f9bcbc'];
 
-const COLUMNS = 6;
-const STEP_X = 50;
-const STEP_Y = 66;
+const COLUMNS = 5;
+const STEP_X = 62;
+const STEP_Y = 68;
 const LEFT = 56;
-const TOP = 30;
+const TOP = 34;
 const RIGHT = LEFT + (COLUMNS - 1) * STEP_X;
-const WIDTH = 360;
+const WIDTH = RIGHT + LEFT;
 const HOP_MS = 170;
+// Au-delà de cette distance, le pion vient d'une échelle : il la monte en ligne droite.
+const LONGEST_WALK = 6;
 
-// Position des pions au dernier affichage, pour les faire avancer case par case.
-let previous = new Map();
+// Case du pion au dernier affichage de chaque partie, pour le faire avancer case par case.
+const previous = new WeakMap();
 
-export function cellPosition(n) {
+function cellPosition(n) {
   const row = Math.floor(n / COLUMNS);
   const column = row % 2 ? COLUMNS - 1 - (n % COLUMNS) : n % COLUMNS;
   return { x: LEFT + column * STEP_X, y: TOP + row * STEP_Y };
@@ -30,60 +33,63 @@ const label = (x, y, text, className) => svg('text', { x, y, class: className },
 
 // ---------------------------------------------------------------- Décor
 
-function road(rows) {
-  let d = `M ${LEFT - 14} ${TOP}`;
-  for (let row = 0; row < rows; row++) {
-    const y = TOP + row * STEP_Y;
+// Chemin jusqu'à la case d'arrivée, avec un demi-tour arrondi entre deux lignes.
+function road(size) {
+  const lastRow = Math.floor(size / COLUMNS);
+  let d = `M ${LEFT} ${TOP}`;
+  for (let row = 0; row < lastRow; row++) {
     const forward = row % 2 === 0;
     const end = forward ? RIGHT : LEFT;
-    if (row === rows - 1) break;
-    // Demi-tour arrondi vers la ligne suivante.
-    d += ` H ${end} A ${STEP_Y / 2} ${STEP_Y / 2} 0 0 ${forward ? 1 : 0} ${end} ${y + STEP_Y}`;
+    d += ` H ${end} A ${STEP_Y / 2} ${STEP_Y / 2} 0 0 ${forward ? 1 : 0} ${end} ${TOP + (row + 1) * STEP_Y}`;
   }
-  return d;
+  return `${d} H ${cellPosition(size).x}`;
 }
 
-function bridge({ from, to }, active) {
+function ladder({ from, to }, active) {
   const a = cellPosition(from);
   const b = cellPosition(to);
   const length = Math.hypot(b.x - a.x, b.y - a.y);
   const angle = (Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI;
-  const planks = [];
-  for (let x = 20; x < length - 14; x += 9) planks.push(svg('line', { x1: x, y1: -9, x2: x, y2: 9 }));
-  return svg('g', { class: `bridge${active ? ' active' : ''}`, transform: `translate(${a.x} ${a.y}) rotate(${angle})` },
-    svg('rect', { x: 14, y: -9, width: length - 28, height: 18, class: 'deck' }),
-    planks,
-    svg('line', { x1: 12, y1: -10, x2: length - 12, y2: -10, class: 'rail' }),
-    svg('line', { x1: 12, y1: 10, x2: length - 12, y2: 10, class: 'rail' }));
+  const rungs = [];
+  for (let x = 24; x < length - 16; x += 13) rungs.push(svg('line', { x1: x, y1: -8, x2: x, y2: 8 }));
+  return svg('g', { class: `ladder${active ? ' active' : ''}`, transform: `translate(${a.x} ${a.y}) rotate(${angle})` },
+    rungs,
+    svg('line', { x1: 16, y1: -9, x2: length - 16, y2: -9 }),
+    svg('line', { x1: 16, y1: 9, x2: length - 16, y2: 9 }));
 }
 
-// ---------------------------------------------------------------- Pions
-
-function offset(index, count) {
-  if (count < 2) return { dx: 0, dy: 0 };
-  const angle = (2 * Math.PI * index) / count;
-  return { dx: Math.cos(angle) * 9, dy: Math.sin(angle) * 9 };
+function tile(n, game, ladders) {
+  const { x, y } = cellPosition(n);
+  const goal = n === game.size;
+  const special = ladders.some((l) => l.from === n) ? ' foot' : ladders.some((l) => l.to === n) ? ' top' : '';
+  const half = goal || n === 0 ? 22 : 18;
+  const rect = svg('rect', { x: x - half, y: y - half, width: half * 2, height: half * 2, rx: 11 });
+  if (!goal && n) rect.setAttribute('fill', TILE_COLORS[n % TILE_COLORS.length]);
+  return svg('g', { class: `tile${special}${goal ? ' goal' : ''}${n === 0 ? ' start' : ''}` },
+    rect,
+    label(x, y, goal ? '🏆' : n === 0 ? '📷' : String(n), goal || n === 0 ? 'icon' : 'number'));
 }
 
-function pawn(player, game) {
-  const here = game.pawns.filter((other) => other.pos === player.pos);
-  const { dx, dy } = offset(here.indexOf(player), here.length);
+// ---------------------------------------------------------------- Pion
+
+function token(game) {
+  const player = game.pawns[0];
   const place = (n) => {
     const { x, y } = cellPosition(n);
-    return `translate(${x + dx}px, ${y + dy}px)`;
+    return `translate(${x}px, ${y}px)`;
   };
   const element = svg('g', { class: 'token' },
-    svg('circle', { r: here.length > 1 ? 9 : 13, fill: PAWN_COLORS[player.id] }),
+    svg('circle', { r: 16, fill: PAWN_COLOR }),
     label(0, 0, player.name.trim().charAt(0).toUpperCase(), 'initial'));
   element.style.transform = place(player.pos);
 
-  const start = previous.get(player.id);
+  const start = previous.get(game);
   if (start !== undefined && start !== player.pos) {
-    const crossed = game.result?.bridge === 'won';
     const direction = Math.sign(player.pos - start);
-    const path = crossed ? [start, player.pos] : [];
-    if (!crossed) for (let n = start; n !== player.pos + direction; n += direction) path.push(n);
-    const duration = crossed ? 700 : HOP_MS * (path.length - 1);
+    const climbed = player.pos - start > LONGEST_WALK;
+    const path = climbed ? [start, player.pos] : [];
+    if (!climbed) for (let n = start; n !== player.pos + direction; n += direction) path.push(n);
+    const duration = climbed ? 800 : HOP_MS * (path.length - 1);
     requestAnimationFrame(() => element.animate(path.map((n) => ({ transform: place(n) })), { duration, easing: 'ease-in-out' }));
   }
   return element;
@@ -93,35 +99,21 @@ function pawn(player, game) {
 
 export function board(game) {
   const rows = Math.floor(game.size / COLUMNS) + 1;
-  const d = road(rows);
-  const bridges = game.bridges || [];
-  const entrances = new Set(bridges.map((b) => b.from));
-  const exits = new Set(bridges.map((b) => b.to));
-  const furthest = Math.max(...game.pawns.map((p) => p.pos));
-
-  const cells = [];
-  for (let n = 0; n <= game.size; n++) {
-    const { x, y } = cellPosition(n);
-    const goal = n === game.size;
-    const kind = [n < furthest && 'done', entrances.has(n) && 'entrance', exits.has(n) && 'exit', goal && 'goal'].filter(Boolean).join(' ');
-    cells.push(svg('g', { class: `spot ${kind}` },
-      svg('circle', { cx: x, cy: y, r: goal ? 19 : 15 }),
-      label(x, y, goal ? '🏁' : n === 0 ? '📷' : String(n), goal || n === 0 ? 'icon' : 'number')));
-  }
-
+  const d = road(game.size);
+  const ladders = game.bridges;
   const element = svg('svg', {
     class: 'board',
     viewBox: `0 0 ${WIDTH} ${TOP * 2 + (rows - 1) * STEP_Y}`,
     role: 'img',
-    'aria-label': `Plateau. ${game.pawns.map((p) => `${p.name} : case ${p.pos} sur ${game.size}`).join(', ')}`,
+    'aria-label': `Plateau, case ${game.pawns[0].pos} sur ${game.size}`,
   },
-  svg('path', { d, class: 'film-edge' }),
-  svg('path', { d, class: 'film-holes' }),
-  svg('path', { d, class: 'film-band' }),
-  bridges.map((b) => bridge(b, game.bridge?.from === b.from)),
-  cells,
-  game.pawns.map((p) => pawn(p, game)));
+  svg('path', { d, class: 'path-edge' }),
+  svg('path', { d, class: 'path-fill' }),
+  svg('path', { d, class: 'path-dots' }),
+  Array.from({ length: game.size + 1 }, (_, n) => tile(n, game, ladders)),
+  ladders.map((l) => ladder(l, game.bridge?.from === l.from)),
+  token(game));
 
-  previous = new Map(game.pawns.map((p) => [p.id, p.pos]));
+  previous.set(game, game.pawns[0].pos);
   return element;
 }

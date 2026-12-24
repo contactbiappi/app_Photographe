@@ -1,20 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import * as E from '../js/engine.js';
+import * as Q from '../js/quiz.js';
 import { questions as EXAMPLES, themes } from './fixtures.mjs';
 import { decrypt, toQuestions } from '../js/database.js';
 
-const solo = () => E.createGame({ mode: 'solo', names: ['Philippe'], themes });
-const teams = () => E.createGame({ mode: 'teams', names: ['Rouges', 'Bleus'], themes });
-const mind = () => E.createGame({ mode: 'mind', names: ['Philippe', 'Rouges', 'Bleus'], themes });
+const solo = (options) => E.createGame({ themes, ...options });
 
-function play(game, theme, good = true, stake = 1) {
+function play(game, theme, good = true) {
   if (game.phase === 'bridge') E.chooseBridge(game, false);
   assert.ok(E.chooseTheme(game, theme, EXAMPLES));
-  if (game.mode === 'teams') assert.ok(E.chooseStake(game, stake, EXAMPLES));
   const right = game.question.answer;
   assert.ok(E.answer(game, good ? right : (right + 1) % 3));
 }
+
+// ---------------------------------------------------------------- Solo
 
 test('la série avance de 1, 2 puis 3 cases et ouvre le bonus', () => {
   const game = solo();
@@ -28,32 +29,33 @@ test('la série avance de 1, 2 puis 3 cases et ouvre le bonus', () => {
   assert.ok(E.chooseBonus(game, 'cells'));
   assert.equal(game.pawns[0].pos, 9);
   assert.deepEqual(game.pawns[0].closed, [themes[0]]);
-  assert.equal(game.poses, 21);
+  assert.equal(game.asked, 3);
 });
 
-test('passerelle : proposée une fois l’entrée dépassée, franchie avec deux bonnes réponses', () => {
+test('échelle : proposée une fois le pied dépassé, montée avec trois bonnes réponses', () => {
   const game = solo();
   play(game, themes[0]);
   E.nextTurn(game);
-  play(game, themes[0]); // case 3, l'entrée 2 est dépassée
+  play(game, themes[0]); // case 3, le pied en 2 est dépassé
   E.nextTurn(game);
   assert.equal(game.phase, 'bridge');
   assert.ok(E.chooseBridge(game, true));
-  play(game, themes[1]);
-  assert.equal(game.result.bridge, 'step');
-  assert.equal(game.pawns[0].pos, 3);
-  E.nextTurn(game);
-  play(game, themes[2]);
+  for (const theme of [themes[1], themes[2]]) {
+    play(game, theme);
+    assert.equal(game.result.bridge, 'step');
+    assert.equal(game.pawns[0].pos, 3);
+    E.nextTurn(game);
+  }
+  play(game, themes[3]);
   assert.equal(game.result.bridge, 'won');
-  assert.equal(game.pawns[0].pos, 14);
+  assert.equal(game.pawns[0].pos, 22);
   assert.equal(game.pawns[0].streak, 2, 'la série est conservée');
-  assert.equal(game.poses, 20);
+  assert.equal(game.asked, 5);
   E.nextTurn(game);
-  assert.equal(game.bridge, null);
-  assert.equal(game.phase, 'theme');
+  assert.equal(game.phase, 'theme', 'la seconde échelle est derrière le pion');
 });
 
-test('passerelle : une erreur laisse sur place et elle n’est plus proposée', () => {
+test('échelle : une erreur laisse sur place et elle n’est plus proposée', () => {
   const game = solo();
   game.pawns[0].pos = 1;
   play(game, themes[0]);
@@ -99,7 +101,7 @@ test('changer de question donne une autre question du même thème', () => {
 });
 
 test('le dernier thème ouvert ne se ferme pas', () => {
-  const game = E.createGame({ mode: 'solo', names: ['P'], themes, size: 200, film: 'facile' });
+  const game = solo({ size: 200 });
   game.pawns[0].closed = themes.slice(1);
   for (let i = 0; i < 3; i++) {
     play(game, themes[0]);
@@ -109,67 +111,94 @@ test('le dernier thème ouvert ne se ferme pas', () => {
   assert.deepEqual(E.openThemes(game), [themes[0]]);
 });
 
-test('la pellicule vide termine la partie sans vainqueur', () => {
+test('arriver au bout termine la partie', () => {
   const game = solo();
-  game.poses = 1;
-  play(game, themes[0], false);
+  game.pawns[0].pos = game.size - 1;
+  play(game, themes[0]);
   E.nextTurn(game);
   assert.equal(game.phase, 'over');
-  assert.deepEqual(game.winners, []);
-});
-
-test('équipes : la mise fait avancer ou reculer, sans passer sous zéro', () => {
-  const game = teams();
-  play(game, themes[0], true, 3);
-  assert.equal(game.pawns[0].pos, 3);
-  E.nextTurn(game);
-  play(game, themes[0], false, 3);
-  assert.equal(game.pawns[1].pos, 0);
-  E.nextTurn(game);
-  play(game, themes[1], false, 3);
-  assert.equal(game.pawns[0].pos, 1);
-});
-
-test('équipes : arriver au bout donne la victoire', () => {
-  const game = teams();
-  game.pawns[0].pos = game.size - 1;
-  play(game, themes[0], true, 3);
-  E.nextTurn(game);
-  assert.deepEqual(game.winners, [0]);
-});
-
-test('dans la tête de Philippe : les paris portent sur sa réponse', () => {
-  const game = mind();
-  assert.equal(game.turn, 1);
-  E.chooseTheme(game, themes[0], EXAMPLES);
-  const wrong = (game.question.answer + 1) % 3;
-  assert.ok(E.setSecret(game, wrong));
-  assert.equal(E.setGuess(game, 0, wrong, 1), false, 'Philippe ne parie pas');
-  assert.ok(E.setGuess(game, 1, wrong, 3));
-  assert.equal(E.publicView(game).secret, null);
-  assert.equal(E.publicView(game).question.answer, null);
-  assert.ok(E.setGuess(game, 2, (wrong + 1) % 3, 1));
-  assert.equal(game.phase, 'reveal');
-  assert.deepEqual(game.pawns.map((p) => p.pos), [0, 3, 0]);
-  E.nextTurn(game);
-  assert.equal(game.turn, 2);
 });
 
 test('les questions se répètent seulement quand le thème est épuisé', () => {
-  const game = E.createGame({ mode: 'solo', names: ['P'], themes, size: 500, film: 'facile' });
+  const game = solo({ size: 500 });
   const seen = [];
   for (let i = 0; i < 4; i++) {
     play(game, themes[0], false);
-    seen.push(E.publicView(game).question.text);
+    seen.push(game.question.text);
     E.nextTurn(game);
   }
   assert.equal(new Set(seen).size, 4);
   play(game, themes[0], false);
 });
 
+// ---------------------------------------------------------------- Quiz
+
+function quizWith(...names) {
+  const quiz = Q.createQuiz();
+  for (const name of names) Q.addPlayer(quiz, name);
+  Q.nextQuestion(quiz, EXAMPLES);
+  return quiz;
+}
+
+test('quiz : un point par bonne réponse, une seule validation', () => {
+  const quiz = quizWith('A', 'B');
+  const right = quiz.question.answer;
+  assert.ok(Q.submit(quiz, 0, right));
+  assert.equal(Q.submit(quiz, 0, (right + 1) % 3), false);
+  assert.equal(Q.allAnswered(quiz, new Set([0, 1])), false);
+  assert.ok(Q.submit(quiz, 1, (right + 1) % 3));
+  assert.ok(Q.allAnswered(quiz, new Set([0, 1])));
+  assert.ok(Q.reveal(quiz));
+  assert.deepEqual(quiz.players.map((p) => p.score), [1, 0]);
+  assert.equal(Q.submit(quiz, 1, right), false, 'trop tard');
+});
+
+test('quiz : rien ne filtre avant la révélation', () => {
+  const quiz = quizWith('A', 'B');
+  Q.submit(quiz, 0, 1);
+  const view = Q.publicView(quiz, new Set([0, 1]), quiz.deadline - Q.DURATION + 10000);
+  assert.equal(view.question.answer, null);
+  assert.equal(view.players[0].choice, null);
+  assert.equal(view.players[0].answered, true);
+  assert.equal(view.remaining, Q.DURATION - 10000);
+});
+
+test('quiz : un joueur déconnecté ne fait pas attendre, les questions ne se répètent pas', () => {
+  const quiz = quizWith('A', 'B');
+  Q.submit(quiz, 0, 0);
+  assert.ok(Q.allAnswered(quiz, new Set([0])));
+  const seen = new Set([quiz.question.id]);
+  for (let i = 1; i < EXAMPLES.length; i++) {
+    Q.reveal(quiz);
+    Q.nextQuestion(quiz, EXAMPLES);
+    seen.add(quiz.question.id);
+  }
+  assert.equal(seen.size, EXAMPLES.length);
+  Q.reveal(quiz);
+  assert.ok(Q.finish(quiz));
+  assert.ok(Q.restart(quiz));
+  assert.deepEqual(quiz.players.map((p) => p.score), [0, 0]);
+});
+
+test('quiz : une réponse hors délai est refusée', () => {
+  const quiz = quizWith('A');
+  assert.equal(Q.submit(quiz, 0, 0, quiz.deadline + 1), false);
+});
+
+// ---------------------------------------------------------------- Questions
+
 test('base de questions : trois choix distincts et un texte unique', () => {
   for (const q of EXAMPLES) assert.equal(new Set(q.choices).size, 3, q.text);
   assert.equal(new Set(EXAMPLES.map((q) => q.text)).size, EXAMPLES.length);
+});
+
+test('une explication qui cite une lettre garde l’ordre des choix', () => {
+  const card = { id: 'x', choices: ['a', 'b', 'c'], answer: 2 };
+  const rng = () => 0;
+  for (const note of ['La réponse officielle du jeu est C.', 'Bonne réponse : B.', 'Si vous avez répondu A, bravo.']) {
+    assert.deepEqual(E.shuffled({ ...card, note }, rng).choices, card.choices, note);
+  }
+  assert.notDeepEqual(E.shuffled({ ...card, note: 'Vendu en 2003 sur le Dimage A1.' }, rng).choices, card.choices);
 });
 
 test('cartes : seuls les thèmes de la boîte sont repris', () => {
@@ -181,6 +210,6 @@ test('cartes : seuls les thèmes de la boîte sont repris', () => {
 });
 
 test('cartes : une phrase fausse est refusée', async () => {
-  const payload = JSON.parse(await (await import('node:fs/promises')).readFile(new URL('../data/cartes.enc.json', import.meta.url), 'utf8'));
+  const payload = JSON.parse(await readFile(new URL('../data/cartes.enc.json', import.meta.url), 'utf8'));
   await assert.rejects(decrypt(payload, 'phrase fausse'));
 });
