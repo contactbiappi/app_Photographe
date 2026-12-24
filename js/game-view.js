@@ -1,12 +1,12 @@
 // Écran de jeu, identique sur l'appareil de l'hôte et sur les téléphones.
 import { h } from './dom.js';
-import { BONUS_CELLS } from './engine.js';
+import { BONUS_CELLS, BRIDGE_QUESTIONS } from './engine.js';
+import { board, PAWN_COLORS } from './board.js';
+import { openRules } from './rules.js';
 
-export const PAWN_COLORS = ['#ffb347', '#5cc8ff', '#ff7ab6', '#5fd39a', '#b78cff'];
 const THEME_COLORS = ['#ffb347', '#5cc8ff', '#5fd39a', '#b78cff', '#ff7a7a', '#f2e36b'];
 const LETTERS = ['A', 'B', 'C'];
 const JOKERS = { shield: 'Trépied', swap: 'Autre question' };
-const COLUMNS = 8;
 
 const initial = (name) => name.trim().charAt(0).toUpperCase();
 const signed = (n) => (n > 0 ? `+${n}` : n < 0 ? `−${-n}` : '0');
@@ -15,28 +15,7 @@ const themeColor = (game, theme) => `--c:${THEME_COLORS[game.themes.indexOf(them
 export const pawnDot = (pawn) =>
   h('span', { className: 'pawn', style: `background:${PAWN_COLORS[pawn.id]}`, title: pawn.name }, initial(pawn.name));
 
-// ---------------------------------------------------------------- Plateau et scores
-
-function board(game) {
-  const cells = [];
-  for (let n = 0; n <= game.size; n++) {
-    const row = Math.floor(n / COLUMNS);
-    const reversed = row % 2 === 1;
-    const column = reversed ? COLUMNS - 1 - (n % COLUMNS) : n % COLUMNS;
-    const goal = n === game.size;
-    // La case d'arrivée occupe deux colonnes, dans le sens de parcours de sa ligne.
-    const start = goal && reversed ? column : column + 1;
-    const here = game.pawns.filter((pawn) => pawn.pos === n);
-    const passed = game.pawns.some((pawn) => pawn.pos > n);
-    let content = here.map(pawnDot);
-    if (!here.length) content = goal ? 'Arrivée' : n ? String(n) : '▶';
-    cells.push(h('div', {
-      className: `cell${goal ? ' goal' : ''}${passed ? ' done' : ''}`,
-      style: `grid-row:${row + 1};grid-column-start:${start}`,
-    }, content));
-  }
-  return h('div', { className: 'board' }, cells);
-}
+// ---------------------------------------------------------------- Scores
 
 function scores(game) {
   return h('div', { className: 'scores' }, game.pawns.map((pawn) =>
@@ -45,6 +24,9 @@ function scores(game) {
       h('span', {}, pawn.name),
       h('strong', {}, String(pawn.pos)))));
 }
+
+export const helpButton = (mode) =>
+  h('button', { className: 'help', ariaLabel: 'Notice', title: 'Notice', onclick: () => openRules(mode) }, '?');
 
 // ---------------------------------------------------------------- Questions et choix
 
@@ -84,11 +66,13 @@ const phases = {
   theme(game, ui) {
     const pawn = game.pawns[game.turn];
     const mine = ui.controls(game.turn);
+    const crossing = game.bridge ? `Passerelle ${game.bridge.done + 1}/${BRIDGE_QUESTIONS} : quel thème ?` : null;
     return h('section', { className: 'card' },
-      h('h2', {}, game.mode === 'solo' ? 'Quel thème ?' : `${pawn.name}, quel thème ?`),
+      h('h2', {}, crossing || (game.mode === 'solo' ? 'Quel thème ?' : `${pawn.name}, quel thème ?`)),
       h('div', { className: 'themes' }, game.themes.map((theme) => {
         const closed = pawn.closed.includes(theme);
         const streak = pawn.streakTheme === theme ? pawn.streak : 0;
+        const showStreak = game.mode !== 'mind' && !game.bridge;
         return h('button', {
           className: 'theme',
           style: themeColor(game, theme),
@@ -97,10 +81,21 @@ const phases = {
         },
         h('strong', {}, theme),
         closed ? h('span', { className: 'soft' }, 'Fermé')
-          : game.mode !== 'mind' && h('span', { className: 'streak' },
+          : showStreak && h('span', { className: 'streak' },
             [0, 1, 2].map((i) => h('i', { className: i < streak ? 'on' : '' }))));
       })),
       !mine && ui.takeOver(game.turn));
+  },
+
+  bridge(game, ui) {
+    const mine = ui.controls(game.turn);
+    const choose = (take) => ui.send({ type: 'bridge', take });
+    return h('section', { className: 'card center' },
+      h('h2', {}, '🌉 Passerelle'),
+      h('p', {}, `${BRIDGE_QUESTIONS} bonnes réponses de suite pour aller à la case ${game.bridge.to}.`),
+      h('div', { className: 'row' },
+        h('button', { className: 'primary', disabled: !mine, onclick: () => choose(true) }, 'Tenter'),
+        h('button', { disabled: !mine, onclick: () => choose(false) }, 'Continuer le chemin')));
   },
 
   stake(game, ui) {
@@ -122,6 +117,7 @@ const phases = {
       questionCard(game, choiceList(game, { pick: mine && ((choice) => ui.send({ type: 'answer', choice })) })),
       mine
         ? h('div', { className: 'row' }, Object.entries(JOKERS).map(([joker, label]) => {
+          if (joker === 'shield' && game.bridge) return null;
           const armed = joker === 'shield' && game.shield;
           return h('button', {
             className: armed ? 'selected' : '',
@@ -179,11 +175,16 @@ const phases = {
       ? `${signed(moves[0].delta)} case${Math.abs(moves[0].delta) > 1 ? 's' : ''}`
       : moves.map(({ id, delta }) => `${game.pawns[id].name} ${signed(delta)}`).join(' · ');
     const mine = ui.controls(game.turn);
+    const crossing = {
+      step: `Passerelle : encore ${BRIDGE_QUESTIONS - (game.bridge?.done || 0)}`,
+      won: 'Passerelle franchie',
+      lost: 'Passerelle manquée',
+    }[game.result.bridge];
     return [
       questionCard(game, choiceList(game), game.question.note && h('p', { className: 'soft' }, game.question.note)),
       h('section', { className: 'card center' },
         h('p', { className: `verdict ${correct ? 'good' : 'bad'}` }, verdict),
-        h('p', {}, summary),
+        h('p', {}, crossing || summary),
         bonus
           ? [
             h('h2', {}, 'Série de 3 : ton bonus'),
@@ -213,7 +214,9 @@ export function gameView(game, ui) {
   return [
     h('header', { className: 'bar' },
       ui.quit ? h('button', { className: 'quiet', onclick: ui.quit }, '‹ Accueil') : h('span', { className: 'soft' }, ui.identity),
-      game.poses !== null && h('span', { className: 'film', title: 'Poses restantes' }, `${game.poses} poses`)),
+      h('span', { className: 'tools' },
+        game.poses !== null && h('span', { className: 'film', title: 'Poses restantes' }, `${game.poses} poses`),
+        helpButton(game.mode))),
     board(game),
     game.mode !== 'solo' && scores(game),
     phases[game.phase](game, ui),

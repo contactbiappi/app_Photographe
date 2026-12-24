@@ -2,7 +2,7 @@
 import { h } from './dom.js';
 import * as Engine from './engine.js';
 import { questions, themes, unlock, unlockStored } from './database.js';
-import { gameView, pawnDot } from './game-view.js';
+import { gameView, pawnDot, helpButton } from './game-view.js';
 import { newCode, openRoom, joinRoom, qrDataUrl } from './net.js';
 
 const root = document.getElementById('app');
@@ -49,7 +49,9 @@ function render() {
   }
 }
 
-const backBar = () => h('header', { className: 'bar' }, h('button', { className: 'quiet', onclick: goHome }, '‹ Accueil'));
+const backBar = (mode) => h('header', { className: 'bar' },
+  h('button', { className: 'quiet', onclick: goHome }, '‹ Accueil'),
+  helpButton(mode));
 
 function goHome() {
   if (host?.phones && host.game && host.game.phase !== 'over' && !confirm('Quitter ? Les téléphones seront déconnectés.')) return;
@@ -80,7 +82,9 @@ function home() {
   const saved = read(SAVE_KEY);
   const codeInput = h('input', { placeholder: 'CODE', maxLength: 5, ariaLabel: 'Code de la partie', autocomplete: 'off' });
   return [
-    h('div', { className: 'hero' }, h('div', { className: 'lens' }), h('h1', {}, 'La Pellicule')),
+    h('div', { className: 'hero' },
+      h('div', { className: 'bar' }, h('div', { className: 'lens' }), helpButton()),
+      h('h1', {}, 'La Pellicule')),
     cards !== 'ok' && cards !== 'loading' && unlockForm(),
     cards === 'ok' && saved?.game && saved.game.phase !== 'over' && h('button', { className: 'primary', onclick: resume }, 'Reprendre la partie'),
     cards === 'ok' && Object.entries(MODES).map(([mode, [title, text]]) =>
@@ -129,7 +133,7 @@ function setupScreen() {
   const [title] = MODES[setup.mode];
   const solo = setup.mode === 'solo';
   return [
-    backBar(),
+    backBar(setup.mode),
     h('h2', {}, title),
     solo && h('section', { className: 'card' },
       h('h2', {}, 'Pellicule'),
@@ -290,6 +294,7 @@ function apply(action, local = true) {
     joker: () => ['shield', 'swap'].includes(action.joker) && Engine.playJoker(game, action.joker, questions),
     answer: () => Engine.answer(game, action.choice),
     bonus: () => Engine.chooseBonus(game, action.kind),
+    bridge: () => Engine.chooseBridge(game, action.take === true),
     secret: () => Engine.setSecret(game, action.choice),
     guess: () => Engine.setGuess(game, action.pawn, action.choice, action.stake),
     next: () => Engine.nextTurn(game),
@@ -364,7 +369,7 @@ function lobby() {
   const failed = !['ready', 'loading'].includes(host.status);
   const ready = host.status === 'ready' && host.qr;
   return [
-    backBar(),
+    backBar(host.mode),
     h('section', { className: 'card center' },
       ready && h('img', { className: 'qr', src: host.qr, alt: 'QR code pour rejoindre la partie' }),
       h('div', { className: 'code' }, host.code),
@@ -457,7 +462,7 @@ function clientScreen() {
 
   if (pawn === null) {
     const input = h('input', { value: client.name, placeholder: 'Ton prénom', maxLength: NAME_LENGTH, ariaLabel: 'Ton prénom', oninput: (e) => (client.name = e.target.value) });
-    return [backBar(), h('section', { className: 'card' },
+    return [backBar(state.mode), h('section', { className: 'card' },
       input,
       h('h2', {}, 'Ton équipe'),
       state.teams.map((name, i) => h('button', {
@@ -472,7 +477,7 @@ function clientScreen() {
       }, name)))];
   }
   if (!view) {
-    return [backBar(), h('section', { className: 'card center' },
+    return [backBar(state.mode), h('section', { className: 'card center' },
       h('h2', {}, state.teams[pawn]),
       h('p', { className: 'soft' }, state.players.filter((p) => p.pawn === pawn).map((p) => p.name).join(', ')),
       h('p', {}, 'La partie va commencer'))];

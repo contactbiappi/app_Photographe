@@ -41,7 +41,7 @@ export function toQuestions(cards) {
       text: card.q,
       choices: card.choix,
       answer: card.bonne,
-      note: card.complement || '',
+      note: card.complement?.texte || '',
       image: card.image || null,
     }));
 }

@@ -5,6 +5,9 @@ export const FILMS = { facile: 36, normal: 24, expert: 15 };
 export const BONUS_CELLS = 3;
 export const PHILIPPE_REWARD = 2;
 const STREAK_FOR_BONUS = 3;
+export const BRIDGE_QUESTIONS = 2;
+// Passerelles du solo : [entrée, sortie]. La sortie précède toujours l'entrée suivante.
+export const BRIDGES = [[2, 14], [16, 27]];
 
 // ---------------------------------------------------------------- Création
 
@@ -36,6 +39,8 @@ export function createGame({ mode, names, film = 'normal', themes, size = BOARD_
     guesses: {},
     result: null,
     winners: [],
+    bridges: mode === 'solo' ? BRIDGES.map(([from, to]) => ({ from, to, offered: false })) : [],
+    bridge: null, // passerelle proposée ou en cours de traversée
   };
 }
 
@@ -107,7 +112,8 @@ export function playJoker(game, joker, bank, rng = Math.random) {
   const pawn = currentPawn(game);
   if (game.phase !== 'question' || !pawn.jokers[joker]) return false;
   if (joker === 'shield') {
-    if (game.shield) return false;
+    // Sur une passerelle, il n'y a pas de série à protéger.
+    if (game.shield || game.bridge) return false;
     game.shield = true;
   } else {
     game.question = drawQuestion(game, game.theme, bank, rng);
@@ -124,6 +130,7 @@ export function answer(game, choice) {
   if (game.phase !== 'question' || ![0, 1, 2].includes(choice)) return false;
   const pawn = currentPawn(game);
   const correct = choice === game.question.answer;
+  if (game.bridge) return answerOnBridge(game, choice, correct);
   const from = pawn.pos;
   let bonus = false;
 
@@ -144,6 +151,37 @@ export function answer(game, choice) {
   if (game.mode === 'solo') game.poses -= 1;
   game.result = { correct, choice, moves: [{ id: pawn.id, delta: pawn.pos - from }], bonus };
   game.phase = 'reveal';
+  return true;
+}
+
+// ---------------------------------------------------------------- Passerelles
+
+// La série et le bonus ne bougent pas pendant la traversée : seule la pellicule avance.
+function answerOnBridge(game, choice, correct) {
+  const pawn = currentPawn(game);
+  const from = pawn.pos;
+  if (correct) game.bridge.done += 1;
+  let status = correct ? 'step' : 'lost';
+  if (correct && game.bridge.done === BRIDGE_QUESTIONS) {
+    status = 'won';
+    move(game, pawn, game.bridge.to - pawn.pos);
+  }
+  game.poses -= 1;
+  game.result = { correct, choice, moves: [{ id: pawn.id, delta: pawn.pos - from }], bonus: false, bridge: status };
+  game.phase = 'reveal';
+  return true;
+}
+
+// Passerelle que le pion vient d'atteindre ou de dépasser, sans en avoir encore eu la proposition.
+function reachedBridge(game) {
+  const { pos } = currentPawn(game);
+  return (game.bridges || []).find((b) => !b.offered && pos >= b.from && pos < b.to);
+}
+
+export function chooseBridge(game, take) {
+  if (game.phase !== 'bridge') return false;
+  game.bridge = take ? { ...game.bridge, done: 0 } : null;
+  game.phase = 'theme';
   return true;
 }
 
@@ -209,6 +247,7 @@ export function nextTurn(game) {
     game.phase = 'over';
     return true;
   }
+  const crossing = game.result.bridge === 'step';
   if (game.mode === 'teams') game.turn = (game.turn + 1) % game.pawns.length;
   // En mode « mind », le choix du thème tourne entre les équipes, sans Philippe.
   if (game.mode === 'mind') game.turn = (game.turn % (game.pawns.length - 1)) + 1;
@@ -222,6 +261,15 @@ export function nextTurn(game) {
     guesses: {},
     result: null,
   });
+  // Une traversée en cours continue avec la question suivante.
+  if (crossing) return true;
+  game.bridge = null;
+  const next = reachedBridge(game);
+  if (next) {
+    next.offered = true;
+    game.bridge = { from: next.from, to: next.to };
+    game.phase = 'bridge';
+  }
   return true;
 }
 

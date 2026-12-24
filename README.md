@@ -4,7 +4,7 @@ Jeu de questions photo à trois choix, à jouer dans le navigateur.
 
 ## Modes
 
-- **Solo** : Philippe doit atteindre la case 30 avec une pellicule de 36, 24 ou 15 poses. Les bonnes réponses d'affilée dans un même thème valent 1, 2 puis 3 cases. La troisième donne un bonus et ferme le thème.
+- **Solo** : Philippe doit atteindre la case 30 avec une pellicule de 36, 24 ou 15 poses. Les bonnes réponses d'affilée dans un même thème valent 1, 2 puis 3 cases. La troisième donne un bonus et ferme le thème. Deux passerelles (2 → 14 et 16 → 27) se franchissent avec 2 bonnes réponses de suite.
 - **Par équipes** : chaque équipe choisit son thème puis sa mise de 1 à 3 cases. Une erreur fait reculer de la mise moins 1.
 - **Dans la tête de Philippe** : Philippe répond en secret et les équipes parient sur sa réponse. Il avance de 2 cases quand il a juste.
 

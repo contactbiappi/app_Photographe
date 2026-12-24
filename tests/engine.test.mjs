@@ -9,6 +9,7 @@ const teams = () => E.createGame({ mode: 'teams', names: ['Rouges', 'Bleus'], th
 const mind = () => E.createGame({ mode: 'mind', names: ['Philippe', 'Rouges', 'Bleus'], themes });
 
 function play(game, theme, good = true, stake = 1) {
+  if (game.phase === 'bridge') E.chooseBridge(game, false);
   assert.ok(E.chooseTheme(game, theme, EXAMPLES));
   if (game.mode === 'teams') assert.ok(E.chooseStake(game, stake, EXAMPLES));
   const right = game.question.answer;
@@ -28,6 +29,42 @@ test('la série avance de 1, 2 puis 3 cases et ouvre le bonus', () => {
   assert.equal(game.pawns[0].pos, 9);
   assert.deepEqual(game.pawns[0].closed, [themes[0]]);
   assert.equal(game.poses, 21);
+});
+
+test('passerelle : proposée une fois l’entrée dépassée, franchie avec deux bonnes réponses', () => {
+  const game = solo();
+  play(game, themes[0]);
+  E.nextTurn(game);
+  play(game, themes[0]); // case 3, l'entrée 2 est dépassée
+  E.nextTurn(game);
+  assert.equal(game.phase, 'bridge');
+  assert.ok(E.chooseBridge(game, true));
+  play(game, themes[1]);
+  assert.equal(game.result.bridge, 'step');
+  assert.equal(game.pawns[0].pos, 3);
+  E.nextTurn(game);
+  play(game, themes[2]);
+  assert.equal(game.result.bridge, 'won');
+  assert.equal(game.pawns[0].pos, 14);
+  assert.equal(game.pawns[0].streak, 2, 'la série est conservée');
+  assert.equal(game.poses, 20);
+  E.nextTurn(game);
+  assert.equal(game.bridge, null);
+  assert.equal(game.phase, 'theme');
+});
+
+test('passerelle : une erreur laisse sur place et elle n’est plus proposée', () => {
+  const game = solo();
+  game.pawns[0].pos = 1;
+  play(game, themes[0]);
+  E.nextTurn(game);
+  E.chooseBridge(game, true);
+  assert.equal(E.playJoker(game, 'shield', EXAMPLES), false);
+  play(game, themes[0], false);
+  assert.equal(game.result.bridge, 'lost');
+  assert.equal(game.pawns[0].pos, 2);
+  E.nextTurn(game);
+  assert.equal(game.phase, 'theme');
 });
 
 test('changer de thème ou se tromper remet la série à zéro', () => {
@@ -137,7 +174,7 @@ test('base de questions : trois choix distincts et un texte unique', () => {
 
 test('cartes : seuls les thèmes de la boîte sont repris', () => {
   const cards = [
-    { id: 'a', cat: 'histoire', q: 'Q ?', choix: ['x', 'y', 'z'], bonne: 2, complement: 'C' },
+    { id: 'a', cat: 'histoire', q: 'Q ?', choix: ['x', 'y', 'z'], bonne: 2, complement: { texte: 'C' } },
     { id: 'b', cat: 'velo', q: 'Q ?', choix: ['x', 'y', 'z'], bonne: 0 },
   ];
   assert.deepEqual(toQuestions(cards), [{ id: 'a', theme: 'Histoire', text: 'Q ?', choices: ['x', 'y', 'z'], answer: 2, note: 'C', image: null }]);
